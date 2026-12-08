@@ -120,7 +120,7 @@ export function panelQuantity(part) {
   return { status: 'stated', count };
 }
 
-export function analysisIntegrityIssues(extraction, { strictGeometry = false } = {}) {
+export function analysisIntegrityIssues(extraction, { strictGeometry = false, quantitySchedule = false } = {}) {
   if (!extraction || typeof extraction !== 'object') return [];
   const issues = [];
   const linked = collectLinkedDimensionIds(extraction);
@@ -152,8 +152,8 @@ export function analysisIntegrityIssues(extraction, { strictGeometry = false } =
     const name = part.label || part.id || `Part ${partIndex + 1}`;
     const qty = panelQuantity(part);
     if (qty.status === 'check') issues.push(`${name}: panel quantity is missing or does not match its labelled callout. Verify the drawing and reanalyse.`);
-    // The release pipeline still writes one DXF per shape, not a production count.
-    if (strictGeometry && qty.count > 1) issues.push(`${name}: ${qty.count} copies requested. This version cannot release repeated panels without a separate quantity-aware workflow.`);
+    // Callers without a signed schedule must not export repeated panes.
+    if (strictGeometry && !quantitySchedule && qty.count > 1) issues.push(`${name}: ${qty.count} copies requested. This version cannot release repeated panels without a separate quantity-aware workflow.`);
     const partDimensions = dimensions.filter((dimension) => {
       const target = dimensionTarget(dimension);
       const explicitPart = target ? targetPartIndex(extraction, target) : null;

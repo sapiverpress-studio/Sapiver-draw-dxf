@@ -1,3 +1,4 @@
+import { buildPaneSchedule, paneCount, paneScheduleCsv } from './core/pane-schedule.js';
 import { panelQuantity } from './core/analysis-integrity.js';
 import { buildConfirmationPdf } from './core/confirmation-pdf.js';
 import { compileSourceGeometry } from './core/geometry.js';
@@ -49,6 +50,8 @@ let saveTimer = null;
 let saving = false;
 let backendOnline = false;
 let authenticated = false;
+let approvalEpoch = 0;
+let releaseInProgress = false;
 const activeAnalysisPolls = new Set();
 
 const initialState = () => ({
@@ -60,6 +63,7 @@ const initialState = () => ({
   confirmationPdf: null,
   signedProof: null,
   dxfFiles: [],
+  paneScheduleFile: null,
   outcome: null,
   customerConfirmed: false,
   createdAt: null,
@@ -131,10 +135,12 @@ function serialisableState() {
       toughened: s.toughened === true ? true : s.toughened === false ? false : null, glassThicknessMm: Number(s.glassThicknessMm) > 0 ? Number(s.glassThicknessMm) : null,
       manufacturingControlsV1: Boolean(s.manufacturingControlsV1),
       dimensions: s.dimensions || [],
+      paneCountChecks: s.paneCountChecks || [],
     })),
     confirmationPdf: state.confirmationPdf,
     signedProof: state.signedProof,
     dxfFiles: state.dxfFiles,
+    paneScheduleFile: state.paneScheduleFile,
     outcome: state.outcome,
     customerConfirmed: Boolean(els.customerConfirmed.checked),
     createdAt: state.createdAt,
@@ -150,9 +156,11 @@ function cacheLocal() {
 
 function invalidateApproval() {
   if (isFrozen()) return false;
+  approvalEpoch += 1;
   state.confirmationPdf = null;
   state.signedProof = null;
   state.dxfFiles = [];
+  state.paneScheduleFile = null;
   state.outcome = null;
   state.customerConfirmed = false;
   els.customerConfirmed.checked = false;
@@ -180,7 +188,7 @@ function mapDimension(raw, idx) {
 
 function productionGeometry(source) {
   repairGeometryLinks(source);
-  return compileSourceGeometry(source);
+  return compileSourceGeometry(source, { quantitySchedule: true });
 }
 
 function sourceReady(source) {
@@ -200,7 +208,7 @@ function finishFeatures(source) {
   return result;
 }
 function jobReady() { return state.sources.length > 0 && state.sources.every(sourceReady); }
-function canApprove() { return backendOnline && jobReady() && Boolean(state.confirmationPdf?.fileKey) && Boolean(state.signedProof?.fileKey) && els.customerConfirmed.checked; }
+function canApprove() { return backendOnline && jobReady() && Boolean(state.confirmationPdf?.fileKey) && Array.isArray(state.confirmationPdf?.paneSchedule) && Boolean(state.signedProof?.fileKey) && els.customerConfirmed.checked; }
 
 function hydrateJob(job) {
   state = {
@@ -418,18 +426,19 @@ async function newRevision() {
   state.confirmationPdf = null;
   state.signedProof = null;
   state.dxfFiles = [];
+  state.paneScheduleFile = null;
   state.sentAt = null;
   state.sentTo = null;
   state.customerConfirmed = false;
   els.customerConfirmed.checked = false;
-  state.sources = state.sources.map((s) => normaliseSource({ ...s, analysisResponseId: null, analysisStartedAt: null, dimensions: (s.dimensions || []).map((d) => ({ ...d, confirmed: false })) }));
+  state.sources = state.sources.map((s) => normaliseSource({ ...s, paneCountChecks: [], analysisResponseId: null, analysisStartedAt: null, dimensions: (s.dimensions || []).map((d) => ({ ...d, confirmed: false })) }));
   setEditable(true); render();
   await saveJob({ immediate: true });
   els.saveState.textContent = `Revision ${state.revision} created from locked revision ${oldRevision}.`;
 }
 
-async function uploadFile(file, fileId, kind, revision = state.revision) {
-  const response = await fetch(fileEndpoint({ fileId, revision }), {
+async function uploadFile(file, fileId, kind, revision = state.revision, jobId = state.id) {
+  const response = await fetch(fileEndpoint({ fileId, revision, jobId }), {
     method: 'PUT',
     headers: { 'content-type': file.type || 'application/octet-stream', 'x-file-name': file.name || fileId, 'x-file-kind': kind },
     body: file,
@@ -656,6 +665,7 @@ function applyAnalysisResult(source, result) {
     }
   }
   source.analysis = extraction;
+  source.paneCountChecks = [];
   source.dimensions = Array.isArray(extraction.dimensions) ? extraction.dimensions.map(mapDimension) : [];
   materialiseDerivedDimensions(source);
   source.analysisStatus = source.dimensions.length ? 'review' : 'needs-review';
@@ -1167,11 +1177,33 @@ function renderDimensions() {
   if (quantities.some(({ status }) => status !== 'not-stated')) {
     const group = document.createElement('section');
     group.className = 'feature-group auxiliary-group panel-quantities';
-    const rows = quantities.map(({ label, status, count }) => {
-      const text = status === 'stated' ? `${count} ${count === 1 ? 'copy' : 'copies'}` : status === 'check' ? 'Check source drawing' : 'Not stated';
-      return `<p class="small"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(text)}</p>`;
+    group.innerHTML = '<div class="feature-group-head"><strong>Panel quantities</strong></div>';
+    quantities.forEach(({ label, status, count }, index) => {
+      const part = source.analysis.parts[index];
+      const text = status === 'stated' ? `${count} ${count === 1 ? 'pane' : 'panes'}` : status === 'check' ? 'Check source drawing and reanalyse' : '1 pane (one drawn; no count written)';
+      const row = document.createElement('p');
+      row.className = 'small';
+      row.innerHTML = `<strong>${escapeHtml(label)}:</strong> ${escapeHtml(text)}`;
+      if (status === 'stated') {
+        const labelEl = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = paneCount(source, part, index).checked;
+        input.disabled = isFrozen();
+        input.addEventListener('change', () => {
+          source.paneCountChecks ||= [];
+          source.paneCountChecks[index] = input.checked ? { partId: part.id, count } : null;
+          invalidateApproval(); render(); scheduleSave();
+        });
+        labelEl.append(input, ' Count verified against drawing');
+        row.append(document.createElement('br'), labelEl);
+      }
+      group.appendChild(row);
     });
-    group.innerHTML = `<div class="feature-group-head"><strong>Panel quantities</strong></div>${rows.join('')}<p class="small muted">Check these counts against the source drawing. Panel quantities are not included in DXF output.</p>`;
+    const note = document.createElement('p');
+    note.className = 'small muted';
+    note.textContent = 'One DXF per shape. The signed schedule and filename state how many panes to make.';
+    group.appendChild(note);
     els.dimensionList.appendChild(group);
   }
 
@@ -1237,14 +1269,20 @@ async function createConfirmationPdf() {
   if (!jobReady() || isFrozen()) return;
   els.pdfBtn.disabled = true; els.pdfState.textContent = 'Creating confirmation PDF…';
   try {
+    const epoch = approvalEpoch;
     const pdfJob = serialisableState();
-    pdfJob.sources = state.sources.map((source, index) => ({ ...pdfJob.sources[index], compiledGeometry: productionGeometry(source) }));
+    const geometry = state.sources.map(productionGeometry);
+    pdfJob.paneSchedule = buildPaneSchedule(pdfJob, geometry);
+    pdfJob.sources = pdfJob.sources.map((source, index) => ({ ...source, compiledGeometry: geometry[index] }));
     const bytes = await buildConfirmationPdf(pdfJob);
     const name = `${(els.jobRef.value.trim() || state.id).replace(/[^A-Za-z0-9_-]+/g, '-')}-rev-${state.revision}-confirmation.pdf`;
     const fileId = `confirmation-r${state.revision}-${id()}.pdf`;
     const file = new File([bytes], name, { type: 'application/pdf' });
-    const result = await uploadFile(file, fileId, 'confirmation-pdf');
-    state.confirmationPdf = { fileId, fileKey: result.fileKey, name, url: result.url, createdAt: new Date().toISOString() };
+    const result = await uploadFile(file, fileId, 'confirmation-pdf', pdfJob.revision, pdfJob.id);
+    if (approvalEpoch !== epoch || state.id !== pdfJob.id || state.revision !== pdfJob.revision || isFrozen()) {
+      throw new Error('The drawing changed while the PDF was being made. Create a new confirmation PDF.');
+    }
+    state.confirmationPdf = { fileId, fileKey: result.fileKey, name, url: result.url, paneSchedule: pdfJob.paneSchedule, createdAt: new Date().toISOString() };
     state.signedProof = null; els.customerConfirmed.checked = false; state.customerConfirmed = false; state.outcome = null; state.dxfFiles = [];
     await saveJob({ immediate: true }); render();
     const localUrl = URL.createObjectURL(file); window.open(localUrl, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(localUrl), 120000);
@@ -1257,9 +1295,13 @@ async function attachSignedProof(file) {
   if (!file || isFrozen() || !state.confirmationPdf?.fileKey) return;
   els.signedState.textContent = 'Saving signed confirmation…';
   try {
+    const jobId = state.id, revision = state.revision, signedFor = state.confirmationPdf.fileId;
     const ext = extensionFor(file);
     const fileId = `signed-r${state.revision}-${id()}.${ext}`;
-    const result = await uploadFile(file, fileId, 'signed-confirmation');
+    const result = await uploadFile(file, fileId, 'signed-confirmation', revision, jobId);
+    if (state.id !== jobId || state.revision !== revision || state.confirmationPdf?.fileId !== signedFor || isFrozen()) {
+      throw new Error('The confirmation PDF changed. Attach the signature for the current PDF.');
+    }
     state.signedProof = { fileId, fileKey: result.fileKey, name: file.name || `signed-confirmation.${ext}`, url: result.url, capturedAt: new Date().toISOString() };
     await saveJob({ immediate: true }); render();
   } catch (error) {
@@ -1269,28 +1311,35 @@ async function attachSignedProof(file) {
 
 async function generateDxfFiles() {
   const generated = [];
-  for (let sourceIndex = 0; sourceIndex < state.sources.length; sourceIndex += 1) {
-    const source = state.sources[sourceIndex];
-    const geometry = productionGeometry(source);
-    if (!geometry.ok) throw new Error(`${drawingLabel(source, sourceIndex)} cannot generate DXF: ${geometry.errors[0] || 'geometry unresolved'}`);
-    for (let partIndex = 0; partIndex < geometry.parts.length; partIndex += 1) {
-      const part = geometry.parts[partIndex];
-      const dxf = buildDxf(part.entities);
-      const safeJob = (els.jobRef.value.trim() || state.id).replace(/[^A-Za-z0-9_-]+/g, '-');
-      const safePart = String(part.label || `part-${partIndex + 1}`).replace(/[^A-Za-z0-9_-]+/g, '-');
-      const name = `${safeJob}-r${state.revision}-${String.fromCharCode(65 + sourceIndex)}-${safePart}.dxf`;
-      const fileId = `dxf-r${state.revision}-${source.id}-${partIndex + 1}.dxf`;
-      const file = new File([dxf], name, { type: 'application/dxf' });
-      const uploaded = await uploadFile(file, fileId, 'dxf');
-      generated.push({ fileId, fileKey: uploaded.fileKey, name, url: uploaded.url, sourceId: source.id, partId: part.id, createdAt: new Date().toISOString() });
-    }
+  const job = serialisableState();
+  const epoch = approvalEpoch;
+  const geometry = state.sources.map(productionGeometry);
+  const rows = buildPaneSchedule(job, geometry);
+  const matchesApproval = () => JSON.stringify(rows) === JSON.stringify(state.confirmationPdf?.paneSchedule)
+    && approvalEpoch === epoch && state.id === job.id && state.revision === job.revision && canApprove();
+  if (!matchesApproval()) throw new Error('The signed pane schedule has changed or is missing. Create a fresh confirmation PDF and obtain a new signature.');
+  for (const row of rows) {
+    const part = geometry[row.drawing-1].parts[row.part-1];
+    const fileId = `dxf-r${job.revision}-${row.sourceId}-${row.part}.dxf`;
+    const file = new File([buildDxf(part.entities)], row.filename, { type: 'application/dxf' });
+    const uploaded = await uploadFile(file, fileId, 'dxf', job.revision, job.id);
+    generated.push({ fileId, fileKey: uploaded.fileKey, name: row.filename, url: uploaded.url, sourceId: row.sourceId, partId: row.partId, quantity: row.count, createdAt: new Date().toISOString() });
   }
+  const name = 'pane-schedule.csv';
+  const fileId = `pane-schedule-r${job.revision}.csv`;
+  const manifest = await uploadFile(new File([paneScheduleCsv(rows)], name, { type: 'text/csv' }), fileId, 'pane-schedule', job.revision, job.id);
+  if (!matchesApproval()) throw new Error('The approved revision changed while the pack was being generated.');
+  state.paneScheduleFile = { fileId, fileKey: manifest.fileKey, name, url: manifest.url };
   state.dxfFiles = generated;
   return generated;
 }
 
 async function lockJob(outcome) {
-  if (!canApprove() || isFrozen()) return;
+  if (!canApprove() || isFrozen() || releaseInProgress) return;
+  releaseInProgress = true;
+  const targetJob = state.id;
+  const targetRev = state.revision;
+  renderRelease();
   const previousStatus = state.status;
   const previousOutcome = state.outcome;
   els.releaseMessage.textContent = 'Generating deterministic DXF file(s)…';
@@ -1302,8 +1351,15 @@ async function lockJob(outcome) {
     if (!saved) throw new Error('The locked revision could not be saved to shared storage.');
     cacheLocal(); render();
   } catch (error) {
-    state.status = previousStatus; state.outcome = previousOutcome; state.dxfFiles = []; setEditable(true); render();
+    if (state.id === targetJob && state.revision === targetRev) {
+      state.status = previousStatus; state.outcome = previousOutcome; state.dxfFiles = [];
+      state.paneScheduleFile = null; setEditable(true); render();
+    }
     els.releaseMessage.textContent = `Release blocked: ${error.message}`;
+  } finally {
+    releaseInProgress = false;
+    els.productionBtn.disabled = !canApprove() || isFrozen();
+    els.exportChoiceBtn.disabled = !canApprove() || isFrozen();
   }
 }
 
@@ -1311,8 +1367,8 @@ function renderRelease() {
   state.customerConfirmed = Boolean(els.customerConfirmed.checked);
   const frozen = isFrozen();
   els.pdfBtn.disabled = !jobReady() || frozen || !backendOnline;
-  els.productionBtn.disabled = !canApprove() || frozen;
-  els.exportChoiceBtn.disabled = !canApprove() || frozen;
+  els.productionBtn.disabled = !canApprove() || frozen || releaseInProgress;
+  els.exportChoiceBtn.disabled = !canApprove() || frozen || releaseInProgress;
   els.newRevisionBtn.hidden = !frozen;
   els.sendBtn.hidden = state.status !== 'locked';
   els.sendBtn.disabled = state.status !== 'locked' || !state.dxfFiles.length;
@@ -1326,7 +1382,7 @@ function renderRelease() {
   if (els.releaseDownloads) {
     els.releaseDownloads.innerHTML = '';
     const refs = state.status === 'locked'
-      ? [...state.dxfFiles, state.confirmationPdf, state.outcome === 'production' ? state.signedProof : null].filter(Boolean)
+      ? [...state.dxfFiles, state.paneScheduleFile, state.confirmationPdf, state.outcome === 'production' ? state.signedProof : null].filter(Boolean)
       : [];
     if (state.dxfFiles.length) {
       const zipButton = document.createElement('button');
@@ -1337,7 +1393,7 @@ function renderRelease() {
         zipButton.disabled = true;
         zipButton.textContent = 'Preparing DXF ZIP…';
         try {
-          const bytes = await zipFromRefs(state.dxfFiles);
+          const bytes = await zipFromRefs([...state.dxfFiles, state.paneScheduleFile].filter(Boolean));
           const safeJob = (els.jobRef.value.trim() || state.id).replace(/[^A-Za-z0-9_-]+/g, '-');
           saveZip(bytes, `${safeJob}-r${state.revision}-DXF.zip`);
           els.releaseMessage.textContent = 'DXF ZIP downloaded. Extract it in Android Files, then open the DXF in your CAD app.';
@@ -1357,7 +1413,7 @@ function renderRelease() {
       link.className = 'button quiet full';
       link.href = ref.url;
       link.download = ref.name;
-      const kind = /\.dxf$/i.test(ref.name) ? 'DXF' : /\.pdf$/i.test(ref.name) ? 'confirmation PDF' : 'signed confirmation';
+      const kind = /\.csv$/i.test(ref.name) ? 'pane schedule' : /\.dxf$/i.test(ref.name) ? 'DXF' : /\.pdf$/i.test(ref.name) ? 'confirmation PDF' : 'signed confirmation';
       link.textContent = `Download ${kind} · ${ref.name}`;
       els.releaseDownloads.appendChild(link);
     }
@@ -1370,8 +1426,8 @@ function renderRelease() {
     els.releaseMessage.textContent = 'Shared storage must be online before approval or release.';
   } else if (!jobReady()) {
     els.releaseMessage.textContent = 'Confirm every required production parameter and resolve the deterministic geometry first.';
-  } else if (!state.confirmationPdf?.fileKey) {
-    els.releaseMessage.textContent = 'Create the confirmation PDF, print it and have the customer sign it.';
+  } else if (!state.confirmationPdf?.fileKey || !Array.isArray(state.confirmationPdf.paneSchedule)) {
+    els.releaseMessage.textContent = 'Create the confirmation PDF with the pane schedule, then have the customer sign it.';
   } else if (!state.signedProof?.fileKey) {
     els.releaseMessage.textContent = 'Photograph the signed confirmation and attach it to this revision.';
   } else if (!els.customerConfirmed.checked) {

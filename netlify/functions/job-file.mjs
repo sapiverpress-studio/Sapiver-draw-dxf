@@ -41,11 +41,13 @@ export default async (request, context) => {
     try { await assertRevisionWritable(s, jobId, revision); }
     catch (error) { return json({ error: error.message }, 409); }
     const contentType = String(request.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
-    if (!ALLOWED.has(contentType)) return json({ error: 'Unsupported file type.' }, 415);
+    const kind = String(request.headers.get('x-file-kind') || 'source').slice(0, 40);
+    if (!ALLOWED.has(contentType) && !(contentType === 'text/csv' && kind === 'pane-schedule')) {
+      return json({ error: 'Unsupported file type.' }, 415);
+    }
     const bytes = await request.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > MAX_BYTES) return json({ error: 'File is empty or exceeds 12 MB.' }, 413);
     const filename = String(request.headers.get('x-file-name') || fileId).slice(0, 180);
-    const kind = String(request.headers.get('x-file-kind') || 'source').slice(0, 40);
     await s.set(key, bytes, { metadata: { contentType, filename, kind, uploadedAt: new Date().toISOString() } });
     const encoded = new URLSearchParams({ job: jobId, revision: String(revision), file: fileId });
     return json({ ok: true, fileKey: key, url: `/.netlify/functions/job-file?${encoded}` });

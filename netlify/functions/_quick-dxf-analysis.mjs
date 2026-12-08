@@ -26,5 +26,24 @@ export function linkExplicitDimensionTargets(extraction) {
 }
 
 export function enforceAnalysisChecks(extraction) {
-  return applyAnalysisIntegrity(base.enforceAnalysisChecks(extraction));
+  const checked = base.enforceAnalysisChecks(extraction);
+  if (!checked || typeof checked !== 'object') return checked;
+  const figures = new Map((checked.dimensions || []).map(d => [d.id, d]));
+  for (const part of checked.parts || []) {
+    for (const feature of part.features || []) {
+      if (feature.type !== 'circular_hole') continue;
+      for (const axis of ['x', 'y']) {
+        const figured = figures.get(feature[`${axis}_dimension_id`]);
+        if ((figured?.role === 'position' || figured?.role === 'unknown') && Number(figured.value) > 0) continue;
+        feature[`${axis}_dimension_id`] = null;
+        feature[`${axis}_mm`] = null;
+        checked.production_ready = false;
+        checked.requires_human_review = true;
+        checked.uncertainties ||= [];
+        const message = `${part.label || part.id}, ${feature.id}: confirm the ${axis.toUpperCase()} distance to the hole centre from the correct glass edge.`;
+        if (!checked.uncertainties.includes(message)) checked.uncertainties.push(message);
+      }
+    }
+  }
+  return applyAnalysisIntegrity(checked);
 }

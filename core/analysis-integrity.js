@@ -140,7 +140,7 @@ export function analysisIntegrityIssues(extraction, { strictGeometry = false, qu
 
   for (const dimension of dimensions) {
     const target = dimensionTarget(dimension);
-    if (!dimension?.id || !target || !looksLikeExplicitProductionTarget(target)) continue;
+    if (!dimension?.id || !target || !looksLikeExplicitProductionTarget(target) || (Object.hasOwn(dimension, 'value') && !finitePositive(dimension.value))) continue;
     if (!linked.has(dimension.id)) {
       issues.push(`Analysis structure incomplete: figured dimension ${dimension.raw_text || dimension.rawText || dimension.id} explicitly targets ${target} but is not linked to that production geometry.`);
     }

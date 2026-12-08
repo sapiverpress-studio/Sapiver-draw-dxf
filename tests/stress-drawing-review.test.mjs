@@ -89,6 +89,19 @@ const conflicted = normalise(conflict);
 assert.match(analysisIntegrityIssues(conflicted).join(' '), /four-corner radius callout/);
 assert.equal(compileSourceGeometry(confirmedSource(conflicted)).ok,false);
 
+const unreadable = structuredClone(dd07);
+unreadable.production_ready = true;
+unreadable.parts[0].features[0].x_dimension_id = 'd5';
+unreadable.dimensions.push(figure('d5', null, 'p1.features.f1.x', 'position', 'centre', 'left', '[unreadable]'));
+const placeholder = normalise(unreadable);
+assert.equal(placeholder.parts[0].features[0].x_dimension_id, null, 'An unreadable read must not fill the X slot.');
+assert.equal(placeholder.parts[0].features[0].x_mm, null);
+assert.equal(placeholder.production_ready, false);
+assert.ok(placeholder.uncertainties.some(text => /X distance/.test(text)));
+const placeholderReview = confirmedSource(placeholder);
+materialiseDerivedDimensions(placeholderReview);
+assert.ok(geometrySlots(placeholderReview).filter(s=>s.kind==='position'&&s.axis==='x').every(s=>!dimensionForSlot(placeholderReview,s)));
+
 const after7 = normalise(dd07);
 const release7 = compileSourceGeometry(confirmedSource(after7));
 assert.equal(release7.ok,false);

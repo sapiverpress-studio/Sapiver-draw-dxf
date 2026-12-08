@@ -104,7 +104,7 @@ function linkRepeatedCornerRadii(extraction){
       if(!dimension?.id||!(Number(dimension.value)>0)||dimension.role!=='radius')return false;
       const target=String(dimension.target||'').trim();
       const raw=String(dimension.raw_text||'').trim();
-      if(!repeatMarker.test(`${raw} ${target}`))return false;
+      if(!repeatMarker.test(`${raw} ${target}`) || /\b(?:two|three|[23])\s+(?:(?:external|outer|outside)\s+)?corners?\b/i.test(`${raw} ${target}`))return false;
       if(target){
         const owner=partForTarget(parts,target.toLowerCase());
         if(!owner||owner.part!==part||!/^profile\.corner[_ -]?radii(?:[.\s(]|$)/i.test(target.slice(owner.prefix.length+1)))return false;

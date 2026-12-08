@@ -1,3 +1,4 @@
+import { panelQuantity } from './core/analysis-integrity.js';
 import { buildConfirmationPdf } from './core/confirmation-pdf.js';
 import { compileSourceGeometry } from './core/geometry.js';
 import { buildDxf } from './core/dxf.js';
@@ -1160,6 +1161,18 @@ function renderDimensions() {
     questions.className = 'feature-group auxiliary-group analysis-questions';
     questions.innerHTML = `<div class="feature-group-head"><strong>Clarification needed</strong><span>${uncertainties.length}</span></div>${uncertainties.map((question) => `<p class="small"><strong>${escapeHtml(question)}</strong></p>`).join('')}<p class="small muted">Check the proposed drawing and correct only the affected measurement below.</p>`;
     els.dimensionList.appendChild(questions);
+  }
+
+  const quantities = (source.analysis?.parts || []).map((part) => ({ label: part.label || part.id || 'Panel', ...panelQuantity(part) }));
+  if (quantities.some(({ status }) => status !== 'not-stated')) {
+    const group = document.createElement('section');
+    group.className = 'feature-group auxiliary-group panel-quantities';
+    const rows = quantities.map(({ label, status, count }) => {
+      const text = status === 'stated' ? `${count} ${count === 1 ? 'copy' : 'copies'}` : status === 'check' ? 'Check source drawing' : 'Not stated';
+      return `<p class="small"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(text)}</p>`;
+    });
+    group.innerHTML = `<div class="feature-group-head"><strong>Panel quantities</strong></div>${rows.join('')}<p class="small muted">Check these counts against the source drawing. Panel quantities are not included in DXF output.</p>`;
+    els.dimensionList.appendChild(group);
   }
 
   const grouped = new Map();

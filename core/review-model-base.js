@@ -1,3 +1,4 @@
+import { rectangleCornerTarget, repeatedCornerCallout } from './analysis-integrity.js';
 import * as legacy from './review-model-legacy.js';
 import { compileSourceGeometry, geometryToSvg } from './geometry.js';
 import { isReviewOnlyDimension } from './review-references.js';
@@ -18,12 +19,24 @@ function expandTypicalCornerRadii(source){
   const dimensions=source?.dimensions||[];
   for(const [partIndex,part] of (source?.analysis?.parts||[]).entries()){
     if(part?.profile?.type!=='rectangle')continue;
-    const candidates=dimensions.filter((dimension)=>finitePositive(dimension?.valueMm)
-      && (dimension.role==='radius'||/^\s*R\s*\d/i.test(dimension.rawText||''))
-      && /\b(typ|typical|all\s+corners|4\s*[x×])\b/i.test(`${dimension.rawText||''} ${dimension.label||''}`)
-      && (!/^p\d+[.]/i.test(dimension.label||'')||new RegExp(`^p${partIndex+1}[.]profile`,'i').test(dimension.label||'')));
+    const candidates=dimensions.filter((dimension)=>{
+      const raw=dimension.rawText||'';
+      const target=String(dimension.analysisTarget||dimension.target||(/^p\d+\.profile\b/i.test(dimension.label||'')?dimension.label:'')).trim();
+      if(!finitePositive(dimension.valueMm)||dimension.role!=='radius'||/[Ø⌀]/.test(raw)
+          ||!repeatedCornerCallout(`${raw} ${target}`))return false;
+      if(!target)return source.analysis.parts.length===1 && /\b(?:external|outer|outside|perimeter)\b/i.test(raw);
+      const partToken=target.split('.')[0].toLowerCase();
+      return [`p${partIndex+1}`,String(part.id||'').toLowerCase()].includes(partToken)
+        && rectangleCornerTarget(target)
+        && !/\b(?:two|three|[23])\s+(?:(?:external|outer|outside)\s+)?corners?\b/i.test(target);
+    });
     if(candidates.length!==1)continue;
     const dimension=candidates[0],byCorner=new Map((part.profile.corner_radii||[]).map((item)=>[item.corner,item]));
+    if(RECTANGLE_CORNERS.some((corner)=>{
+      const own=byCorner.get(corner);
+      return own && ((own.radius_dimension_id && own.radius_dimension_id!==dimension.id)
+        || (finitePositive(own.radius_mm) && !nearlyEqual(own.radius_mm,dimension.valueMm)));
+    }))continue;
     part.profile.corner_radii ||= [];
     for(const corner of RECTANGLE_CORNERS){
       const existing=byCorner.get(corner);
@@ -114,7 +127,7 @@ function curveCandidateScore(source,slot,dimension){
   if(slot.ownerType==='corner-radius'){
     const corner=escaped(owner?.corner||'');
     if(new RegExp(`corner[_ .-]?radii\\.${corner}`,'i').test(label))score+=100;
-    if(/\b(typ|typical|all\s+corners|4\s*[x×])\b/i.test(`${raw} ${label}`))score+=40;
+    if(repeatedCornerCallout(`${raw} ${label}`))score+=40;
   }
   if(slot.parameter==='radius'){
     if(dimension.role==='radius')score+=10;
@@ -154,7 +167,7 @@ function repairCurveSlot(source,slot,dimensions){
     const radiusOnStraight=straightSegment&&(dimension.role==='radius'||/\b(radius|rad)\b/.test(String(dimension.label||'').toLowerCase()));
     const ids=[owner?.id,slot.ownerType==='segment'?`s${slot.segmentIndex+1}`:null].filter(Boolean).map(escaped).join('|');
     const explicitlyTargetsOwner=Boolean(ids)&&new RegExp(`(?:^|[^a-z0-9])(?:${ids})(?:[./\\s]|$)`,'i').test(dimension.analysisTarget||dimension.label||'');
-    const repeatedRadius=slot.parameter==='radius'&&/\b(typ|typical|all\s+corners|4\s*[x×])\b/i.test(`${dimension.rawText||''} ${dimension.analysisTarget||''}`);
+    const repeatedRadius=slot.parameter==='radius'&&repeatedCornerCallout(`${dimension.rawText||''} ${dimension.analysisTarget||''}`);
     const sideConflict=!sharedAggregateLink&&!explicitlyTargetsOwner&&!repeatedRadius&&(
       (/\bleft\b/.test(String(slot.label).toLowerCase())&&/\bright\b/.test(String(dimension.label).toLowerCase()))
       ||(/\bright\b/.test(String(slot.label).toLowerCase())&&/\bleft\b/.test(String(dimension.label).toLowerCase()))
@@ -231,17 +244,14 @@ export function materialiseDerivedDimensions(source){
   deriveBoundaryValues(source);
   repairGeometryLinks(source);
   for(const slot of geometrySlots(source)){
-    if(dimensionForSlot(source,slot))continue;
+    // Coordinates need a figured dimension or a value explicitly added by the operator.
+    if(slot.kind==='position'||dimensionForSlot(source,slot))continue;
     const owner=slotOwner(source,slot),value=Number(owner?.[slot.valueField]);
     if(!(value>0))continue;
-    const reference=slot.kind==='position'?owner?.[slot.referenceField]:'size';
-    const fromEdge=slot.kind==='position'?owner?.[slot.fromEdgeField]:'unknown';
-    const allowed=slot.axis==='x'?['left','right']:['top','bottom'];
-    if(slot.kind==='position'&&(!['centre','edge'].includes(reference)||!allowed.includes(fromEdge)))continue;
     const dimension={
       id:`derived:${slot.key}`,label:slot.label,valueMm:value,
-      role:slot.kind==='position'?'position':slot.parameter==='radius'?'radius':slot.parameter==='diameter'?'diameter':'size',
-      reference,fromEdge,rawText:'Calculated from analysed geometry',confidence:'derived',confirmed:false,
+      role:slot.parameter==='radius'?'radius':slot.parameter==='diameter'?'diameter':'size',
+      reference:'size',fromEdge:'unknown',rawText:'Calculated from analysed geometry',confidence:'derived',confirmed:false,
     };
     source.dimensions.push(dimension);setSlotDimensionId(source,slot,dimension.id);
   }

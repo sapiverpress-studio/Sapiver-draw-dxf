@@ -2,6 +2,15 @@ const finitePositive = (value) => Number.isFinite(Number(value)) && Number(value
 const normalise = (value) => String(value ?? '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
 const escapeRe = (value) => String(value ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const explicitFourCornerCallout = /\b4\s*[x×]\s*r(?:ad(?:ius)?)?\s*[:=]?\s*\d|\ball\s+(?:(?:four|4)\s+)?(?:(?:external|outer|outside)\s+)?corners?\b/i;
+export function repeatedCornerCallout(text) {
+  return explicitFourCornerCallout.test(text) || /\b(?:typ|typical)\b/i.test(text);
+}
+
+export function rectangleCornerTarget(target) {
+  return /^[^.]+\.profile[.\s]+corner[_ .-]?radi(?:us|i)(?:[.\s(]|$)/i.test(target);
+}
+
 function dimensionTarget(dimension) {
   return String(dimension?.analysisTarget ?? dimension?.target ?? '').trim();
 }
@@ -86,6 +95,31 @@ function approximateContourText(extraction) {
   return texts.filter(Boolean).join(' · ');
 }
 
+// Only recognise a standalone count or one following an unambiguous panel label.
+const countPattern = /^(?:(?:part|panel)\s+[a-z0-9_-]+\s*[:–-]?\s*)?(?:(?:qty|quantity)\s*[:=]?\s*(\d+)|[x×]\s*(\d+)|(\d+)\s*(?:pcs?\.?|pieces?|copies))$/i;
+function statedCount(text) {
+  const match = String(text ?? '').trim().match(countPattern);
+  const count = match ? Number(match.slice(1).find(Boolean)) : null;
+  return Number.isSafeInteger(count) && count > 0 ? count : null;
+}
+
+export function panelQuantity(part) {
+  const count = part?.quantity;
+  const callout = String(part?.quantity_callout ?? '').trim();
+  const label = String(part?.label ?? '').trim();
+  const labelCount = /^(?:part|panel)\b/i.test(label) ? statedCount(label) : null;
+  if (count == null && !callout && labelCount == null && !/^(?:part|panel)\s+\S+\s+(?:(?:qty|quantity)\b|[x×]\s*[?\d])/i.test(label)) {
+    return { status: 'not-stated', count: null };
+  }
+  // If both labels are present, reject evidence explicitly naming a different panel.
+  const panelTag = (text) => text.match(/^(?:part|panel)\s+([a-z0-9_-]+)(?=\s|:|$)/i)?.[1].toLowerCase();
+  const samePanel = !panelTag(label) || !panelTag(callout) || panelTag(label) === panelTag(callout);
+  if (!Number.isSafeInteger(count) || count < 1 || count !== statedCount(callout) || !samePanel || (labelCount != null && count !== labelCount)) {
+    return { status: 'check', count: null };
+  }
+  return { status: 'stated', count };
+}
+
 export function analysisIntegrityIssues(extraction, { strictGeometry = false } = {}) {
   if (!extraction || typeof extraction !== 'object') return [];
   const issues = [];
@@ -115,6 +149,11 @@ export function analysisIntegrityIssues(extraction, { strictGeometry = false } =
   for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
     const part = parts[partIndex] ?? {};
     const profile = part.profile ?? {};
+    const name = part.label || part.id || `Part ${partIndex + 1}`;
+    const qty = panelQuantity(part);
+    if (qty.status === 'check') issues.push(`${name}: panel quantity is missing or does not match its labelled callout. Verify the drawing and reanalyse.`);
+    // The release pipeline still writes one DXF per shape, not a production count.
+    if (strictGeometry && qty.count > 1) issues.push(`${name}: ${qty.count} copies requested. This version cannot release repeated panels without a separate quantity-aware workflow.`);
     const partDimensions = dimensions.filter((dimension) => {
       const target = dimensionTarget(dimension);
       const explicitPart = target ? targetPartIndex(extraction, target) : null;
@@ -123,6 +162,17 @@ export function analysisIntegrityIssues(extraction, { strictGeometry = false } =
     const perimeterRadii = partDimensions.filter((dimension) => looksLikeRadiusDimension(dimension)
       && !featureRadiusIds.has(dimension.id)
       && (looksLikeProfileTarget(dimensionTarget(dimension)) || !dimensionTarget(dimension)));
+    for (const dimension of perimeterRadii) {
+      const target = dimensionTarget(dimension);
+      if (profile.type !== 'rectangle' || targetPartIndex(extraction, target) !== partIndex
+          || !/\.profile\.corner[_ -]?radii(?:[\s(]|$)/i.test(target) || !explicitFourCornerCallout.test(dimensionText(dimension))) continue;
+      const radii = profile.corner_radii ?? [];
+      const expected = ['bottom-left', 'bottom-right', 'top-right', 'top-left'];
+      if (!expected.every((corner) => radii.filter((item) => item.corner === corner && item.radius_dimension_id === dimension.id && Number(item.radius_mm) === Number(dimension.value)).length === 1)) {
+        issues.push(`${name}: the four-corner radius callout is not linked consistently to all four outside corners.`);
+      }
+    }
+
     const explicitPerimeterRadii = perimeterRadii.filter((dimension) => looksLikeProfileTarget(dimensionTarget(dimension)));
     if ((explicitPerimeterRadii.length > 0 || perimeterRadii.length >= 2) && !profileHasDeterministicCurve(profile)) {
       issues.push(`${part.label || part.id || `Part ${partIndex + 1}`}: curved-perimeter radius figures were extracted, but no deterministic arc/path or corner-radius geometry owns them.`);
@@ -184,12 +234,19 @@ function explicitTargetMatchesSlot(source, slot, dimension) {
     const feature = part?.features?.[slot.featureIndex];
     const ids = [feature?.id, `f${slot.featureIndex + 1}`, String(slot.featureIndex + 1)].filter(Boolean).map((value) => escapeRe(normalise(value)));
     if (ids.length && !new RegExp(`features?\\s*(?:\\.|\\s)\\s*(?:${ids.join('|')})(?:\\.|\\s|$)`, 'i').test(lower)) return false;
+    const axis = lower.match(/\.features?\.[^.]+\.([xy])(?:\s+position)?(?:$|[.\s(])/i)?.[1];
+    if (axis && (slot.kind !== 'position' || axis !== slot.axis)) return false;
   } else if (slot.ownerType === 'segment') {
     const segment = part?.profile?.boundary_segments?.[slot.segmentIndex];
     const ids = [segment?.id, `s${slot.segmentIndex + 1}`, String(slot.segmentIndex + 1)].filter(Boolean).map((value) => escapeRe(normalise(value)));
     if (ids.length && !new RegExp(`(?:segments?|boundary)\\s*(?:\\.|\\s)\\s*(?:${ids.join('|')})(?:\\.|\\s|$)`, 'i').test(lower)) return false;
   } else if (slot.ownerType === 'corner-radius') {
     const item = part?.profile?.corner_radii?.[slot.cornerRadiusIndex];
+    if (targetPart === slot.partIndex && part.profile.type === 'rectangle'
+        && rectangleCornerTarget(target)
+        && repeatedCornerCallout(dimensionText(dimension))
+        && !/[Ø⌀]/.test(String(dimension.rawText ?? dimension.raw_text ?? ''))
+        && !/\b(?:two|three|[23])\s+(?:(?:external|outer|outside)\s+)?corners?\b/i.test(target)) return true;
     const corner = escapeRe(normalise(item?.corner));
     if (corner && !new RegExp(`corner\\s+radii\\s*(?:\\.|\\s)\\s*${corner}`, 'i').test(lower)) return false;
   }

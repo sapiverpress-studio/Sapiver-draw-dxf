@@ -19,10 +19,41 @@ REPOSITORY-WIDE ANALYSIS INTEGRITY RULES — these are mandatory for every drawi
 - Keep outer-perimeter curves separate from internal cut-outs. A perimeter radius must not be attached to a cut-out merely because the drawing also contains an internal opening, and an internal cut-out radius must not be used to define the outer perimeter.
 - Notes saying radii, curves or contours are approximate, natural, variable, freehand, free-form or otherwise not mathematically exact are production constraints. Do not reverse-engineer the photograph. Mark unsupported geometry, keep production_ready false, and add a Template required: uncertainty unless exact CAD/coordinate geometry elsewhere in the drawing independently defines the boundary.
 - If an outline is deterministic, describe the complete topology needed to manufacture it. If it is not deterministic, say so. Never make the confirmation UI responsible for inventing missing arc centres, tangent points or ownership relationships.
+- For a left/right rectangular edge_notch, put the along-edge span (its figured vertical height) in width_dimension_id/width_mm, the inward depth in depth_dimension_id/depth_mm, and the lower shoulder distance from the bottom in offset_dimension_id/offset_mm. Do not assume a top-edge reference is measured from the bottom.
 - Final integrity check: no clear production figure may survive only as an unassigned read when its target is known, and no geometry field may be linked to a dimension of the wrong semantic type.`;
 
 export function linkExplicitDimensionTargets(extraction) {
-  return base.linkExplicitDimensionTargets(extraction);
+  const linked = base.linkExplicitDimensionTargets(extraction);
+  const figures = linked?.dimensions || [];
+  for (const panel of linked?.parts || []) {
+    // The geometry engine's "width" means span measured along the named edge.
+    // Only the left/right rectangular-panel case is an exact height alias.
+    if (panel.profile?.type !== 'rectangle' || !panel.id ||
+        linked.parts.filter(part => part.id === panel.id).length !== 1) continue;
+    for (const notch of panel.features || []) {
+      if (notch.type !== 'edge_notch' || !['left', 'right'].includes(notch.touching_edge) ||
+          !notch.id || panel.features.filter(feature => feature.id === notch.id).length !== 1 ||
+          notch.width_dimension_id != null || notch.width_mm != null) continue;
+      const target = `${panel.id}.features.${notch.id}`;
+      const explicit = (field, id, role, reference) => {
+        const candidates = figures.filter(figure => figure.target === `${target}.${field}`);
+        if (candidates.length !== 1) return null;
+        const figure = candidates[0];
+        return figure.id === id && !!id && figures.filter(other => other.id === id).length === 1 &&
+          figure.role === role && figure.reference === reference &&
+          Number.isFinite(figure.value) && figure.value > 0 ? figure : null;
+      };
+      if (figures.some(figure => String(figure.target || '').trim().toLowerCase() === `${target}.width`.toLowerCase())) continue;
+      const span = explicit('height', notch.height_dimension_id, 'size', 'size');
+      const depth = explicit('depth', notch.depth_dimension_id, 'size', 'size');
+      const offset = explicit('offset', notch.offset_dimension_id, 'position', 'edge');
+      if (!span || !depth || !offset || offset.from_edge !== 'bottom' ||
+          span.value !== notch.height_mm || depth.value !== notch.depth_mm || offset.value !== notch.offset_mm) continue;
+      notch.width_dimension_id = span.id;
+      notch.width_mm = span.value;
+    }
+  }
+  return linked;
 }
 
 export function enforceAnalysisChecks(extraction) {

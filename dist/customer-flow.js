@@ -65,7 +65,7 @@ function updateOrder(){
 }
 function invalidate(){el('orderChecked').checked=false;el('checkout').hidden=true;message('summary','');updateOrder()}
 async function matchColour(hex){
- const token=++colourId;matches=false;ncs=null;invalidate();
+ const token=++colourId;matches=false;ncs=null;updateOrder();
  if(!/^#[0-9a-f]{6}$/i.test(hex)){message('colourResult','Enter a six-digit Hex code.');return}
  message('colourResult','Finding the nearest NCS…');
  try{const m=await api('match',{hex});if(token!==colourId)return;ncs=m.ncs;matches=true;message('colourResult',`Requested ${hex.toUpperCase()} · suggested NCS ${ncs}`)}

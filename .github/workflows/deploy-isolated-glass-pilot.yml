@@ -1,0 +1,58 @@
+name: Publish isolated glass pilot through the Netlify API
+on:
+  push:
+    branches: [deploy/glass-pilot-api-dec09]
+permissions:
+  contents: read
+jobs:
+  deploy-one-site:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Check the existing deployment credential
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          test -n "$NETLIFY_AUTH_TOKEN" || { echo 'The existing deploy credential is not available.'; exit 1; }
+          code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NETLIFY_AUTH_TOKEN" https://api.netlify.com/api/v1/sites/b9ff5cb2-ca52-48d5-8a7b-1008b44dc299)"
+          test "$code" = 200 || { echo "Netlify project access check returned HTTP $code"; exit 1; }
+      - name: Generate an ephemeral public key
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/glass-transfer"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/glass-transfer/private.pem" 2>/dev/null
+          openssl pkey -in "$RUNNER_TEMP/glass-transfer/private.pem" -pubout -out "$RUNNER_TEMP/glass-transfer/public.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-pilot-transfer-public-key
+          path: ${{ runner.temp }}/glass-transfer/public.pem
+          retention-days: 1
+      - name: Wait for the encrypted bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/glass-transfer"
+          for i in $(seq 1 55); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/glass-pilot-transit.json?ref=deploy/glass-pilot-api-dec09" --jq .content 2>/dev/null | base64 -d > transit.json && test -s transit.json; then break; fi
+            sleep 5
+          done
+          test -s transit.json
+          jq -er .wrapped transit.json | base64 -d > wrapped
+          jq -er .payload transit.json | base64 -d > encrypted
+          openssl pkeyutl -decrypt -inkey private.pem -in wrapped -out pass -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:pass -in encrypted -out site.zip
+          printf '%s  site.zip\n' 'dbb8c51b0b7522fe3612583e23e6faad7a0ceb22ec6d7ef622f84ecd10138f33' | sha256sum -c
+          unzip -tq site.zip
+          rm -f private.pem pass
+      - name: Publish only the new pilot
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/glass-transfer/site.zip"
+          code="$(curl -sS --max-time 40 -o "$RUNNER_TEMP/glass-deploy.json" -w '%{http_code}' -H "Authorization: Bearer $NETLIFY_AUTH_TOKEN" -H 'Content-Type: application/zip' --data-binary "@$file" 'https://api.netlify.com/api/v1/sites/b9ff5cb2-ca52-48d5-8a7b-1008b44dc299/deploys')"
+          case "$code" in 2*) ;; *) echo "Netlify publish returned HTTP $code"; exit 1;; esac
+          jq '{id,site_id,state,ssl_url}' "$RUNNER_TEMP/glass-deploy.json"
+          test "$(jq -r .site_id "$RUNNER_TEMP/glass-deploy.json")" = 'b9ff5cb2-ca52-48d5-8a7b-1008b44dc299'

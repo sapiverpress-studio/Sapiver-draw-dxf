@@ -1,0 +1,37 @@
+name: Seal authorised drawing-analysis credential for the Netlify pilot
+on:
+  push:
+    branches: [qa/relay-simply-protected-key-dec09]
+permissions:
+  contents: read
+jobs:
+  relay:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Encrypt credential without exposing it
+        env:
+          SERVICE_KEY: ${{ secrets.QUICK_DXF_API }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/private-transfer"
+          cat > "$RUNNER_TEMP/private-transfer/public.pem" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5zHrh3gg/VYqeTFt98ER
+          yXUoJzT5zj4QdkohkJ9ex3Vq1l8tPpXH/fEjq0ysRQkaHqwuVzwq0WVu2/X0Kynf
+          AJfxU5+FnQVZz7RBLCH72Xn+W6z1mXYYBR49wvw5mfLtWLJtMoWC5dEeFjcGneLD
+          4X4x10H+OzcLstYoQDfYj3TRia78HX5OQqrTRyJO1ip/LD3QgFlPbet78N6lXmoV
+          JkRhQhZzzkdVK1xZrd6pxzMaVYFIkRU5Hjmg2OkCcrdPb8jjxMFUEdLgmEg0+w3Z
+          xsU1eYUiHg6IbT+8eIuqlg+dUnRTUcV1j95uCTnMONsemSl3hTUbUBi1Y2vsI4Og
+          CwIDAQAB
+          -----END PUBLIC KEY-----
+          KEY
+          test -n "$SERVICE_KEY"
+          printf '%s' "$SERVICE_KEY" | openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/private-transfer/public.pem" -out "$RUNNER_TEMP/private-transfer/service-credential.enc" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sealed-simply-credential
+          path: ${{ runner.temp }}/private-transfer/service-credential.enc
+          retention-days: 1

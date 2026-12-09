@@ -237,19 +237,32 @@ function setEditable(enabled) {
   [els.jobRef, els.customerName, els.customerEmail, els.staffName, els.jobDate, els.cameraInput, els.fileInput, els.manualDrawingBtn, els.customerConfirmed, els.signedInput].forEach((el) => { el.disabled = !enabled; });
 }
 
-function makeKeypad(container, display, onSubmit) {
+function makeKeypad(container, display, onSubmit, { submitLabel = '#' } = {}) {
   let value = '';
-  const show = () => { display.textContent = `${'● '.repeat(value.length)}${'○ '.repeat(6 - value.length)}`.trim(); };
+  let submitButton;
+  let pending = false;
+  const show = () => {
+    display.textContent = `${'● '.repeat(value.length)}${'○ '.repeat(6 - value.length)}`.trim();
+    display.setAttribute('aria-label', `${value.length} of 6 digits entered`);
+    if (submitButton && submitLabel !== '#') submitButton.disabled = pending || value.length !== 6;
+  };
   const press = async (key) => {
+    if (pending) return;
     if (key === 'clear') value = '';
-    else if (key === '#') { if (value.length === 6) await onSubmit(value, () => { value = ''; show(); }); }
+    else if (key === '#') {
+      if (value.length !== 6) return;
+      pending = true; show();
+      try { await onSubmit(value, () => { value = ''; show(); }); }
+      finally { pending = false; show(); }
+    }
     else if (value.length < 6) value += key;
     show();
   };
   for (const key of ['1','2','3','4','5','6','7','8','9','clear','0','#']) {
     const button = document.createElement('button');
     button.type = 'button'; button.className = `access-key ${key === '#' ? 'submit' : ''}`;
-    button.textContent = key === 'clear' ? 'Clear' : key;
+    button.textContent = key === 'clear' ? 'Clear' : key === '#' ? submitLabel : key;
+    if (key === '#') submitButton = button;
     button.addEventListener('click', () => press(key));
     container.appendChild(button);
   }
@@ -1509,7 +1522,7 @@ document.querySelectorAll('[data-close-delete]').forEach((button) => button.addE
 
 restoreEmergencyCache();
 render();
-const loginKeypad = makeKeypad(els.accessKeypad, els.accessDisplay, login);
+const loginKeypad = makeKeypad(els.accessKeypad, els.accessDisplay, login, { submitLabel: 'Sign in' });
 const deleteKeypad = makeKeypad(els.deleteKeypad, els.deleteCodeDisplay, purgeCurrentJob);
 els.accessForm.addEventListener('submit', (event) => event.preventDefault());
 els.deleteCodeForm.addEventListener('submit', (event) => event.preventDefault());

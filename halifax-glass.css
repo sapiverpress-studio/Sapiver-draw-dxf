@@ -45,3 +45,16 @@ h1 { color:#17212b; }
   .company-tool span { display:none; }
   .company-footer { flex-direction:column; gap:4px; }
 }
+
+/* Keep the code and submit action visible on short screens and at higher zoom. */
+.access-gate { overflow-y:auto; }
+.access-card { align-self:safe center; }
+#accessKeypad .submit { min-width:0;font-size:.92rem; }
+#accessKeypad .submit:disabled { opacity:.55;cursor:not-allowed; }
+#accessKeypad .access-key:focus-visible { outline:3px solid var(--accent);outline-offset:2px; }
+@media (max-height:710px) {
+  .access-card { padding:16px 20px; }
+  .login-logo { margin-bottom:12px; }
+  #accessKeypad .access-key { min-height:44px; }
+  #accessDisplay { margin:12px 0 10px;padding:10px;min-height:44px; }
+}

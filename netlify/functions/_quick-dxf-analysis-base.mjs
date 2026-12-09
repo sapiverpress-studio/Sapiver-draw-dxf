@@ -96,18 +96,37 @@ function enforceFeatureDimensionOwnership(extraction){
 
 function linkRepeatedCornerRadii(extraction){
   const dimensions=Array.isArray(extraction?.dimensions)?extraction.dimensions:[];
-  for(const [partIndex,part] of (extraction?.parts||[]).entries()){
+  const parts=Array.isArray(extraction?.parts)?extraction.parts:[];
+  const repeatMarker=/\b(?:typ|typical)\b|\ball\s+(?:(?:four|4)\s+)?(?:(?:external|outer|outside)\s+)?corners?\b|\b4\s*[x×]\s*r(?:ad(?:ius)?)?\s*[:=]?\s*\d/i;
+  for(const part of parts){
     if(part?.profile?.type!=='rectangle')continue;
-    const typical=dimensions.filter((dimension)=>Number(dimension?.value)>0&&dimension.role==='radius'
-      &&/\b(typ|typical|all\s+corners|4\s*[x×])\b/i.test(`${dimension.raw_text||''} ${dimension.target||''}`)
-      && (!dimension.target||new RegExp(`^(?:${String(part.id||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}|p${partIndex+1})\\.profile`,'i').test(dimension.target)));
+    const typical=dimensions.filter((dimension)=>{
+      if(!dimension?.id||!(Number(dimension.value)>0)||dimension.role!=='radius')return false;
+      const target=String(dimension.target||'').trim();
+      const raw=String(dimension.raw_text||'').trim();
+      if(!repeatMarker.test(`${raw} ${target}`) || /\b(?:two|three|[23])\s+(?:(?:external|outer|outside)\s+)?corners?\b/i.test(`${raw} ${target}`))return false;
+      if(target){
+        const owner=partForTarget(parts,target.toLowerCase());
+        if(!owner||owner.part!==part||!/^profile\.corner[_ -]?radii(?:[.\s(]|$)/i.test(target.slice(owner.prefix.length+1)))return false;
+      } else if(parts.length!==1||!(/\b(?:external|outer|outside|perimeter)\b/i.test(raw)))return false;
+      // A parsed diameter is not a radius even if the role was misclassified.
+      return !/[Ø⌀]/i.test(raw)||/\bR\s*\d/i.test(raw);
+    });
     if(typical.length!==1)continue;
-    const dimension=typical[0],existing=new Map((part.profile.corner_radii||[]).map((item)=>[item.corner,item]));
+    const dimension=typical[0],radius=Number(dimension.value);
+    const existing=new Map((part.profile.corner_radii||[]).map((item)=>[item.corner,item]));
+    // If a known corner disagrees, leave it for the operator. Do not invent
+    // which corners use which callout.
+    if(CORNERS.some((corner)=>{
+      const own=existing.get(corner);
+      return own&&((own.radius_dimension_id&&own.radius_dimension_id!==dimension.id)
+        ||(Number(own.radius_mm)>0&&Number(own.radius_mm)!==radius));
+    }))continue;
     part.profile.corner_radii ||= [];
     for(const corner of CORNERS){
-      let spec=existing.get(corner);
-      if(!spec){spec={corner,radius_mm:Number(dimension.value),radius_dimension_id:dimension.id};part.profile.corner_radii.push(spec);}
-      else if(!spec.radius_dimension_id||!(Number(spec.radius_mm)>0)){spec.radius_mm=Number(dimension.value);spec.radius_dimension_id=dimension.id;}
+      const spec=existing.get(corner);
+      if(spec){spec.radius_mm=radius;spec.radius_dimension_id=dimension.id;}
+      else part.profile.corner_radii.push({corner,radius_mm:radius,radius_dimension_id:dimension.id});
     }
   }
 }

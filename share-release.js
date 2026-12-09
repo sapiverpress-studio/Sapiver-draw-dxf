@@ -40,6 +40,7 @@ export function releaseRefs(job) {
   const refs = [];
   if (job.confirmationPdf) refs.push(job.confirmationPdf);
   if (job.outcome === 'production' && job.signedProof) refs.push(job.signedProof);
+  if (job.paneScheduleFile) refs.push(job.paneScheduleFile);
   refs.push(...(Array.isArray(job.dxfFiles) ? job.dxfFiles : []));
   return refs;
 }

@@ -129,7 +129,7 @@ function drawHeader(page, fontBold, job, label) {
 }
 
 function drawApproval(page, font, fontBold, y) {
-  const statement = 'I confirm the drawing(s), figured dimensions and feature positions shown in this revision match the item(s) I require to be manufactured.';
+  const statement = 'I confirm the drawing(s), figured dimensions, feature positions and pane quantities shown in this revision match the item(s) I require to be manufactured.';
   y = drawLines(page, wrap(statement, fontBold, 9, 520), 36, y, fontBold, 9, 12);
   y -= 18;
   page.drawLine({ start: { x: 36, y }, end: { x: 275, y }, thickness: 0.7 });
@@ -244,5 +244,18 @@ export async function buildConfirmationPdf(job) {
     drawApproval(page, font, fontBold, 700);
   }
 
+  const schedule = Array.isArray(job.paneSchedule) ? job.paneSchedule : [];
+  for (let start = 0; start < schedule.length; start += 17) {
+    const page = pdfDoc.addPage(A4);
+    drawHeader(page, fontBold, job, 'Pane schedule');
+    page.drawText('One DXF per shape. Make the listed number of panes for each file.', { x: 36, y: 749, font, size: 9 });
+    let y = 712;
+    for (const row of schedule.slice(start, start + 17)) {
+      page.drawText(`Drawing ${row.drawing}, pane ${row.part}   QUANTITY: ${row.count}`, { x: 36, y, font: fontBold, size: 9 });
+      page.drawText(row.filename, { x: 36, y: y - 12, font, size: 7.5 });
+      y -= 29;
+    }
+    drawApproval(page, font, fontBold, Math.min(165, y - 10));
+  }
   return await pdfDoc.save();
 }

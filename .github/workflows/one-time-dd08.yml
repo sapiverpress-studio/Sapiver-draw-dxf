@@ -1,0 +1,26 @@
+name: One-time freehand outline hold
+on:
+  push:
+    branches: [qa/drawing-desk-freehand-dec09]
+permissions:
+  contents: read
+jobs:
+  bounded-test:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate local release contract
+        run: |
+          node tests/stress-drawing-review.test.mjs
+          node tests/pane-schedule.test.mjs
+      - name: Run one capped freehand hold test
+        env:
+          OPENAI_API_KEY: ${{ secrets.QUICK_DXF_API }}
+        run: node tools/one-time-dd08.mjs

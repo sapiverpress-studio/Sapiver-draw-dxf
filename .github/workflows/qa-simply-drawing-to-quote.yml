@@ -1,0 +1,26 @@
+name: Simply Glass drawing to quote | single guarded test
+on:
+  push:
+    branches: [qa/simply-glass-drawing-quote-dec09]
+permissions:
+  contents: read
+jobs:
+  live-synthetic:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Stage existing Drawing Desk geometry and exact synthetic fixture
+        run: |
+          cp -R core dist/core
+          cp test-assets/synthetic/DD-10.png test-assets/DD-10.png
+      - name: Read a real drawing with Drawing Desk and save the approved quote
+        env:
+          QUICK_DXF_API: ${{ secrets.QUICK_DXF_API }}
+        run: node tools/test-customer-stages.mjs --real

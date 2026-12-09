@@ -62,7 +62,10 @@ function reflectData() {
 function jobDetailsValid() {
   const ref = $('#jobRef'), customer = $('#customerName'), message = $('#deskJobError');
   if (!ref.value.trim() || !customer.value.trim()) {
-    message.textContent = 'Enter a job reference and customer name before continuing.';
+    message.textContent = !ref.value.trim() && !customer.value.trim()
+      ? 'Enter a job reference and customer name before continuing.'
+      : !ref.value.trim() ? 'Enter a job reference before continuing.'
+      : 'Enter a customer name before continuing.';
     message.hidden = false;
     (!ref.value.trim() ? ref : customer).focus();
     return false;
@@ -94,6 +97,9 @@ function initialise() {
   $('#jobModeSaved').addEventListener('click', () => {
     awaitingExtraction = false; awaitingManual = false; stepTo('start');
   });
+  for (const field of [$('#jobRef'), $('#customerName')]) {
+    field.addEventListener('input', () => { $('#deskJobError').hidden = true; });
+  }
   $('#deskNextDrawing').addEventListener('click', () => {
     if (jobDetailsValid()) stepTo('drawing');
   });
